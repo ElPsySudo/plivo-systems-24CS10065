@@ -91,7 +91,7 @@ Harness Source --[47010]--> SENDER --[47001]--> Relay --[47002]--> RECEIVER --[4
 <h2>8. Known Limitations</h2>
 <ul>
   <li>K=2 cannot recover any group where both frames are dropped. At p=5% this occurs ~0.25% of groups — safely under 1% but non-zero.</li>
-  <li>With D=2, a correlated burst of exactly 4 consecutive drops (dropping both members of two consecutive groups at once) would be unrecoverable. Longer bursts are similarly affected.</li>
+  <li>With D=2, a burst of 3 consecutive drops is guaranteed to take out both members of some group (e.g. frames {0,1,2} dropped both destroy pair (0,2)), and is therefore unrecoverable — this is the true minimum burst length that breaks the scheme, not 4.</li>
   <li>The playout buffer is sized at 1024 slots (~20s). Sequence numbers that wrap around 1024 within the stream duration could corrupt slots, but at 1500 frames/30s this is not a risk in practice.</li>
   <li>The epsilon (4ms) subtracted from wake_time is a fixed constant — on a heavily loaded system, kernel scheduling jitter could cause premature playout reads before FEC recovery completes.</li>
 </ul>
