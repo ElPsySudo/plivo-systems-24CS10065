@@ -2,14 +2,16 @@
 
 ## Experiment Log
 
-| Profile | delay_ms | miss% range (5 seeds) | overhead | valid? | what changed / why |
-|---------|----------|-----------------------|----------|--------|--------------------|
-| A | 40 | 10.53% | 1.55x | ❌ | Baseline K=2/D=2. Delay too low — parity spans 40ms + up to 40ms transit = 80ms needed; 40ms playout plays frames before parity ever arrives. |
-| B | 100 | 2.67% | 1.55x | ❌ | Baseline K=2/D=2. Same structural problem: parity needs 40ms span + 80ms transit = 120ms minimum; 100ms playout is too early. |
-| B | 140 (seeds 1–5) | 0.33–0.87% | 1.55x | ✅ | **Minimum valid for Profile B.** At 140ms playout, parity arrives with enough headroom for recovery. Miss rate matches theoretical floor: P(both frames in K=2 group lost) = p² ≈ 0.0025 (0.25%) at p=5%. |
-| A | 80 (seeds 1–5) | 0.07–0.67% | 1.55x | ✅ | **Minimum valid for Profile A.** 80ms = group span (40ms) + max transit (40ms). FEC fully utilized. |
-| A | 60 (seeds 1–2) | 1.20–1.27% | 1.55x | ❌ | Below parity arrival floor for Profile A. Stopped at seed 2. |
-| B | 120 (seed 1) | 1.33% | 1.55x | ❌ | Below parity arrival floor for Profile B. Stopped at seed 1. |
+| Profile | delay_ms | seeds run | miss% | overhead | valid? | what changed / why |
+|---------|----------|-----------|-------|----------|--------|--------------------|
+| A | 40 | 1 (single run — clearly failed, no need for 5 seeds to reject) | 10.67% | 1.55x | ❌ | Baseline K=2/D=2. Delay too low — parity spans 40ms + up to 40ms transit = 80ms needed; 40ms playout plays frames before parity ever arrives. |
+| B | 100 | 1 (single run — clearly failed, no need for 5 seeds to reject) | 2.67% | 1.55x | ❌ | Baseline K=2/D=2. Same structural problem: parity needs 40ms span + 80ms transit = 120ms minimum; 100ms playout is too early. |
+| B | 140 | 5 | 0.33–0.87% | 1.55x | ✅ | **Minimum valid for Profile B.** At 140ms playout, parity arrives with enough headroom for recovery. Miss rate matches theoretical floor: P(both frames in K=2 group lost) = p² ≈ 0.0025 (0.25%) at p=5%. |
+| A | 80 | 5 | 0.07–0.67% (seeds: 0.40, 0.67, 0.40, 0.07, 0.20) | 1.55x | ✅ | **Minimum valid for Profile A.** 80ms = group span (40ms) + max transit (40ms). FEC fully utilized. |
+| A | 60 | 2 (stopped at first failure) | 1.20–1.27% | 1.55x | ❌ | Below parity arrival floor for Profile A. |
+| B | 120 | 1 (stopped at first failure) | 1.33% | 1.55x | ❌ | Below parity arrival floor for Profile B. |
+
+> **Note on seed counts:** Single-seed runs for the baseline rows (A@40, B@100) are intentional — when miss rate is 2.67–10.67%, the result is unambiguously invalid regardless of seed variance and a single run suffices to reject. 5-seed rigor was reserved for delay values near the validity boundary where seed variance matters.
 
 ## Design Evolution Summary
 
