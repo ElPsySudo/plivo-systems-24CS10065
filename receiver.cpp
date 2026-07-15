@@ -177,7 +177,6 @@ int main() {
     if (t0 > 1e11) { // T0 is in ms
         t0 /= 1000.0;
     }
-    double duration = std::stod(duration_env);
     double delay_ms = std::stod(delay_env);
 
     int in_fd = socket(AF_INET, SOCK_DGRAM, 0);
