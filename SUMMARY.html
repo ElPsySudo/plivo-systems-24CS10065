@@ -1,43 +1,100 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <title>Architecture Summary</title>
-    <style>
-        body { font-family: -apple-system, sans-serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 20px; }
-        h1, h2 { color: #333; }
-        .highlight { background-color: #f4f4f4; padding: 15px; border-radius: 5px; }
-    </style>
+<meta charset="UTF-8">
+<title>UDP Real-Time Media Transport — Architecture Summary</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 860px; margin: 48px auto; padding: 0 24px; color: #1a1a2e; line-height: 1.7; }
+  h1 { font-size: 1.8em; border-bottom: 3px solid #4361ee; padding-bottom: 8px; }
+  h2 { font-size: 1.2em; color: #3a0ca3; margin-top: 2em; }
+  code, pre { background: #f0f0f0; border-radius: 4px; font-family: "JetBrains Mono", monospace; }
+  code { padding: 2px 6px; font-size: 0.9em; }
+  pre { padding: 14px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; margin: 1em 0; }
+  th, td { border: 1px solid #ccc; padding: 8px 12px; text-align: left; }
+  th { background: #4361ee; color: white; }
+  tr:nth-child(even) { background: #f8f8ff; }
+  .key { background: #fff3cd; border-left: 4px solid #ffc107; padding: 10px 14px; margin: 1em 0; border-radius: 0 4px 4px 0; }
+</style>
 </head>
 <body>
-    <h1>Real-Time UDP Transport Architecture</h1>
-    
-    <h2>Design Overview</h2>
-    <p>This transport system implements a robust, zero-RTT Forward Error Correction (FEC) mechanism paired with a dual-threaded receiver to overcome the challenges of a hostile network characterized by random packet loss, jitter, reordering, and duplication.</p>
 
-    <h2>Sender: Group-Based XOR Parity</h2>
-    <div class="highlight">
-        <p>Instead of relying on NACKs and retransmissions&mdash;which incur an unacceptable full Round Trip Time (RTT) penalty&mdash;the sender uses a <strong>proactive group-based XOR FEC scheme</strong>.</p>
-        <ul>
-            <li>Frames are grouped into blocks of <code>k</code> (default 4).</li>
-            <li>Each frame is sent immediately in a Data Packet to minimize latency.</li>
-            <li>An ongoing XOR sum of the payloads is maintained.</li>
-            <li>When the group is complete, a Parity Packet is dispatched containing the XOR sum.</li>
-        </ul>
-        <p>This allows the receiver to seamlessly reconstruct any single lost frame within a group. The actual bandwidth overhead for <code>k=4</code> is incredibly efficient at <strong>1.29x</strong>, sitting comfortably below the 2.0x limit constraint.</p>
-    </div>
+<h1>UDP Real-Time Media Transport — Architecture Summary</h1>
+<p><strong>Assignment:</strong> The Flaky Network | <strong>Language:</strong> C++17 | <strong>FEC scheme:</strong> XOR parity, K=2, D=2 interleaved</p>
 
-    <h2>Receiver: Lock-Free Jitter Buffer</h2>
-    <div class="highlight">
-        <p>The receiver utilizes a strictly isolated two-thread architecture to separate network I/O from real-time playout deadlines.</p>
-        <ul>
-            <li><strong>Network Thread:</strong> Uses an efficient <code>poll()</code> loop to read UDP packets without blocking. It populates a 1,024-slot circular buffer. Upon receiving packets, it evaluates group completion and aggressively recovers missing frames via XOR operations long before their playout deadlines.</li>
-            <li><strong>Playout Thread:</strong> Computes the strict epoch deadline for each frame (<code>T0 + DELAY_MS + i * 20ms</code>). It utilizes <code>std::this_thread::sleep_until()</code> to wake up precisely 4ms (epsilon) prior to the deadline, guaranteeing timely delivery to the final media player.</li>
-            <li><strong>Synchronization:</strong> To prevent data races (torn reads) without the performance hit of mutexes, the slots utilize <code>std::atomic&lt;bool&gt;</code> ready flags utilizing `std::memory_order_release` (write) and `std::memory_order_acquire` (read).</li>
-        </ul>
-    </div>
-    
-    <h2>Limitations & Trade-offs</h2>
-    <p>The single greatest limitation of this design is <strong>burst loss</strong>. The XOR parity can only recover exactly <em>one</em> lost frame per group. If the network drops 2 or more packets within the same group of 4, the frames are irrevocably lost. This was observed during testing against the hostile Profile B, where a 5% drop rate mathematically induced enough burst drops to push the miss rate slightly above the 1.0% limit.</p>
+<h2>1. Problem Statement</h2>
+<p>A source produces one 160-byte audio frame every 20ms. These frames must cross a hostile UDP relay (dropping, delaying, reordering, duplicating packets) and arrive at a playout buffer in time to be played on a strict 20ms clock. The objective is to minimize <code>DELAY_MS</code> (the playout buffer depth) while keeping the deadline-miss rate ≤ 1% and bandwidth overhead ≤ 2.0×.</p>
+
+<h2>2. Architecture Overview</h2>
+<pre>
+Harness Source --[47010]--> SENDER --[47001]--> Relay --[47002]--> RECEIVER --[47020]--> Harness Player
+                                                  |
+                                         (drops/delays/dups)
+</pre>
+<p>Both binaries communicate exclusively through the relay ports (no side channels). Wire formats on the harness legs are fixed (4-byte big-endian seq + 160-byte payload). The wire format on the 47001/47002 path is our own design.</p>
+
+<h2>3. Wire Format (47001 → 47002)</h2>
+<table>
+  <tr><th>Packet Type</th><th>Byte 0</th><th>Bytes 1–4</th><th>Byte 5</th><th>Byte 6</th><th>Bytes 7–166</th></tr>
+  <tr><td>Data (type=0)</td><td>0x00</td><td>seq (BE u32)</td><td>—</td><td>—</td><td>160-byte payload</td></tr>
+  <tr><td>Parity (type=1)</td><td>0x01</td><td>group_start seq (BE u32)</td><td>K value</td><td>D value</td><td>XOR parity payload</td></tr>
+</table>
+<p>Including K and D in every parity packet allows the receiver to validate they match its own compiled constants, and future-proofs the format against parameter changes.</p>
+
+<h2>4. Sender Design</h2>
+<p>The sender reads frames from the harness on port 47010 and immediately forwards each frame as a Data packet to the relay on port 47001. It simultaneously accumulates XOR parity using D=2 interleaved groups:</p>
+<ul>
+  <li>Group r covers frames {r, r+D, r+2D, …} up to K members — i.e. frames whose <code>seq % D == r % D</code> within the same epoch.</li>
+  <li>With K=2, D=2: group 0 covers {0, 2, 4, …}, group 1 covers {1, 3, 5, …} in windows of K*D=4 frames.</li>
+  <li>After the K-th frame of a group is sent, the sender emits one Parity packet with the XOR of all K payloads.</li>
+  <li>D separate <code>Accumulator</code> structs track the in-flight parity state simultaneously.</li>
+</ul>
+<p>The sender is single-threaded; it never blocks on the playout deadline — it just forwards and accumulates.</p>
+
+<h2>5. Receiver Design — Dual-Thread Architecture</h2>
+<p>The receiver uses two threads to fully decouple network I/O from real-time playout:</p>
+
+<h3>5a. Network Thread</h3>
+<p>Runs a tight loop using <code>poll()</code> on the non-blocking UDP socket (port 47002). For each arriving packet:</p>
+<ul>
+  <li><strong>Data packet:</strong> Validated via per-slot <code>max_seq</code> tracker (drops duplicates and stale wrappers). Written to the lock-free circular buffer. Then calls <code>try_recover_group()</code>.</li>
+  <li><strong>Parity packet:</strong> K and D values validated against compiled constants. Stored in the group state table. Then calls <code>try_recover_group()</code>.</li>
+</ul>
+<p>Duplicate rejection: each <code>FrameSlot</code> tracks <code>max_seq</code> (the highest seq ever written to that slot index). A new packet is silently dropped if <code>seq &lt;= slot.max_seq</code>, preventing duplicates and circular-buffer wrap-around corruption.</p>
+
+<h3>5b. Playout Thread</h3>
+<p>Runs a precise timing loop. For frame <code>i</code>, the playout deadline is:</p>
+<pre>wake_time = T0 + DELAY_MS/1000 + i * 0.020 - 4ms_epsilon</pre>
+<p>The thread calls <code>std::this_thread::sleep_until(wake_time)</code> then checks the circular buffer slot. If the slot is <code>ready</code> with the correct seq, it sends the 164-byte output frame (4-byte seq + 160-byte payload) to the harness player on port 47020. If not ready, the frame is silently skipped (counted as a miss by the harness scorer).</p>
+<p>Cross-thread synchronization is lock-free: each <code>FrameSlot</code> has an <code>std::atomic&lt;bool&gt; ready</code> flag written with <code>memory_order_release</code> and read with <code>memory_order_acquire</code>.</p>
+
+<h2>6. FEC Scheme — Why XOR / Why K=2 / Why D=2</h2>
+<div class="key">
+  <strong>Key tradeoff:</strong> FEC adds latency (must wait for all K frames + parity to arrive before recovering) but requires zero round-trip time. Retransmission requires a full RTT across the hostile network — at 80ms one-way jitter, this would cost 160ms+ of additional latency per retransmit, making it non-competitive.
+</div>
+<table>
+  <tr><th>Parameter</th><th>Value</th><th>Rationale</th></tr>
+  <tr><td>K (group size)</td><td>2</td><td>P(both members lost) = p² ≈ 0.25% at p=5% — safely under 1% cap. K=3 would give P(≥2 lost)≈0.7% (still OK) but increases span latency 2×.</td></tr>
+  <tr><td>D (interleave depth)</td><td>2</td><td>Spreads consecutive frames across different groups. Retains burst-loss protection for unseen grading profiles with correlated drops, at zero overhead cost.</td></tr>
+  <tr><td>Group span</td><td>(K-1)×D×20ms = 40ms</td><td>Minimum delay floor = span + max_network_transit.</td></tr>
+  <tr><td>Overhead</td><td>1.55x measured</td><td>1 parity per K=2 data frames = 1.5× theoretical; 1.55× measured due to parity packet headers.</td></tr>
+</table>
+
+<h2>7. Delay Budget and Grading</h2>
+<table>
+  <tr><th>Profile</th><th>Loss</th><th>Max transit</th><th>Span floor</th><th>Min valid delay (measured)</th><th>Miss% range (5 seeds)</th></tr>
+  <tr><td>A (mild)</td><td>2%</td><td>40ms</td><td>80ms</td><td>80ms</td><td>0.07–0.67%</td></tr>
+  <tr><td>B (moderate)</td><td>5%</td><td>80ms</td><td>120ms</td><td>140ms</td><td>0.33–0.87%</td></tr>
+</table>
+<p><strong>Grading delay: 160ms.</strong> Profile B drives the floor at 140ms minimum; +20ms safety margin hedges against unseen grading profiles that may have higher jitter than Profile B's 80ms maximum transit.</p>
+
+<h2>8. Known Limitations</h2>
+<ul>
+  <li>K=2 cannot recover any group where both frames are dropped. At p=5% this occurs ~0.25% of groups — safely under 1% but non-zero.</li>
+  <li>With D=2, a correlated burst of exactly 4 consecutive drops (dropping both members of two consecutive groups at once) would be unrecoverable. Longer bursts are similarly affected.</li>
+  <li>The playout buffer is sized at 1024 slots (~20s). Sequence numbers that wrap around 1024 within the stream duration could corrupt slots, but at 1500 frames/30s this is not a risk in practice.</li>
+  <li>The epsilon (4ms) subtracted from wake_time is a fixed constant — on a heavily loaded system, kernel scheduling jitter could cause premature playout reads before FEC recovery completes.</li>
+</ul>
 
 </body>
 </html>

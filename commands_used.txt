@@ -1,0 +1,59 @@
+# Commands Used During Tuning and Sweeping
+
+1. Checking python run.py flags:
+   `python3.12 run.py --help`
+
+2. Canonical Compilation and Test (Profile A, 40ms):
+   `make clean && make && python3.12 run.py --profile profiles/A.json --delay_ms 40`
+
+3. Canonical Sanity Test (Profile B, 100ms):
+   `python3.12 run.py --profile profiles/B.json --delay_ms 100`
+
+4. Background Sweeping Script (used previously):
+   ```bash
+   #!/bin/bash
+   set -e
+
+   g++ -O3 -Wall -pthread -std=c++17 -o sender sender.cpp
+   g++ -O3 -Wall -pthread -std=c++17 -o receiver receiver.cpp
+
+   run_profile_desc() {
+       local profile=$1
+       shift
+       local delays=("$@")
+       echo "Sweeping Profile $profile"
+       
+       lowest_valid="None"
+       
+       for delay in "${delays[@]}"; do
+           valid=true
+           for i in {1..5}; do
+               output=$(python3.12 run.py --sender_cmd ../sender --receiver_cmd ../receiver --profile $profile --delay_ms $delay --seed $i 2>&1)
+               result=$(echo "$output" | grep "RESULT" | awk '{print $3}')
+               if [ "$result" != "VALID" ]; then
+                   valid=false
+               fi
+           done
+           if [ "$valid" = true ]; then
+               lowest_valid=$delay
+           fi
+       done
+       echo "LOWEST VALID DELAY FOR $profile IS: $lowest_valid ms"
+   }
+   run_profile_desc "profiles/B.json" 140 120 100 80 60
+   run_profile_desc "profiles/A.json" 120 100 80 60 40 20
+   ```
+
+# Final Pass Commands
+make clean && make
+python3.12 run.py --profile profiles/A.json --delay_ms 40   (canonical, CP0)
+python3.12 run.py --profile profiles/B.json --delay_ms 100  (canonical, CP0)
+bash sweep.sh   (CP2 full sweep)
+
+# Final Pass — Checkpoint 2 Sweep Commands
+# All run from systems_handout/ directory
+bash sweep.sh   # Profile A: 100ms→80ms→60ms; stopped at 60ms (INVALID)
+bash sweep_b.sh # Profile B: 140ms→120ms; stopped at 120ms (INVALID)
+
+# Checkpoint 4 — Deliverables written:
+# RUNLOG.md, NOTES.md, SUMMARY.html (all in /home/speedy/systems_exam/)

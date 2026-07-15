@@ -24,7 +24,8 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 
-const int K = 4;
+const int K = 2;
+const int D = 2; // Interleave depth
 const int PAYLOAD_SIZE = 160;
 
 #pragma pack(push, 1)
@@ -38,11 +39,19 @@ struct ParityPacket {
     uint8_t type; // 1
     uint32_t group_start_seq; // Big-endian
     uint8_t k;
+    uint8_t d; // Interleave depth
     uint8_t parity_payload[PAYLOAD_SIZE];
 };
 #pragma pack(pop)
 
+struct Accumulator {
+    int count = 0;
+    uint32_t start_seq = 0;
+    uint8_t xor_sum[PAYLOAD_SIZE] = {0};
+};
+
 int main() {
+    std::cout << "[SENDER] Starting with K=" << K << ", D=" << D << std::endl;
     int in_fd = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in in_addr = {};
     in_addr.sin_family = AF_INET;
@@ -59,9 +68,7 @@ int main() {
     relay_addr.sin_port = htons(47001);
     relay_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
 
-    uint8_t current_xor[PAYLOAD_SIZE] = {0};
-    uint32_t current_group_start = 0;
-    bool group_active = false;
+    Accumulator accs[D];
 
     uint8_t recv_buf[2048];
 
@@ -82,28 +89,31 @@ int main() {
         
         sendto(out_fd, &data_pkt, sizeof(data_pkt), 0, (struct sockaddr*)&relay_addr, sizeof(relay_addr));
 
-        uint32_t group_start = seq - (seq % K);
+        int r = seq % D;
+        uint32_t group_start = seq - (seq % (K * D)) + r;
 
-        if (!group_active || current_group_start != group_start) {
-            memset(current_xor, 0, PAYLOAD_SIZE);
-            current_group_start = group_start;
-            group_active = true;
+        if (accs[r].count == 0 || accs[r].start_seq != group_start) {
+            accs[r].start_seq = group_start;
+            accs[r].count = 0;
+            memset(accs[r].xor_sum, 0, PAYLOAD_SIZE);
         }
 
         for (int i = 0; i < PAYLOAD_SIZE; ++i) {
-            current_xor[i] ^= data_pkt.payload[i];
+            accs[r].xor_sum[i] ^= data_pkt.payload[i];
         }
+        accs[r].count++;
 
         // If this frame completes the group, send parity packet
-        if ((seq + 1) % K == 0) {
+        if (seq == group_start + (K - 1) * D) {
             ParityPacket parity_pkt;
             parity_pkt.type = 1;
-            parity_pkt.group_start_seq = htonl(current_group_start);
+            parity_pkt.group_start_seq = htonl(accs[r].start_seq);
             parity_pkt.k = K;
-            memcpy(parity_pkt.parity_payload, current_xor, PAYLOAD_SIZE);
+            parity_pkt.d = D;
+            memcpy(parity_pkt.parity_payload, accs[r].xor_sum, PAYLOAD_SIZE);
             
             sendto(out_fd, &parity_pkt, sizeof(parity_pkt), 0, (struct sockaddr*)&relay_addr, sizeof(relay_addr));
-            group_active = false;
+            accs[r].count = 0;
         }
     }
 
