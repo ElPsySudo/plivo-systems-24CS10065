@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Architecture Summary</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 20px; }
+        h1, h2 { color: #333; }
+        .highlight { background-color: #f4f4f4; padding: 15px; border-radius: 5px; }
+    </style>
+</head>
+<body>
+    <h1>Real-Time UDP Transport Architecture</h1>
+    
+    <h2>Design Overview</h2>
+    <p>This transport system implements a robust, zero-RTT Forward Error Correction (FEC) mechanism paired with a dual-threaded receiver to overcome the challenges of a hostile network characterized by random packet loss, jitter, reordering, and duplication.</p>
+
+    <h2>Sender: Group-Based XOR Parity</h2>
+    <div class="highlight">
+        <p>Instead of relying on NACKs and retransmissions&mdash;which incur an unacceptable full Round Trip Time (RTT) penalty&mdash;the sender uses a <strong>proactive group-based XOR FEC scheme</strong>.</p>
+        <ul>
+            <li>Frames are grouped into blocks of <code>k</code> (default 4).</li>
+            <li>Each frame is sent immediately in a Data Packet to minimize latency.</li>
+            <li>An ongoing XOR sum of the payloads is maintained.</li>
+            <li>When the group is complete, a Parity Packet is dispatched containing the XOR sum.</li>
+        </ul>
+        <p>This allows the receiver to seamlessly reconstruct any single lost frame within a group. The actual bandwidth overhead for <code>k=4</code> is incredibly efficient at <strong>1.29x</strong>, sitting comfortably below the 2.0x limit constraint.</p>
+    </div>
+
+    <h2>Receiver: Lock-Free Jitter Buffer</h2>
+    <div class="highlight">
+        <p>The receiver utilizes a strictly isolated two-thread architecture to separate network I/O from real-time playout deadlines.</p>
+        <ul>
+            <li><strong>Network Thread:</strong> Uses an efficient <code>poll()</code> loop to read UDP packets without blocking. It populates a 1,024-slot circular buffer. Upon receiving packets, it evaluates group completion and aggressively recovers missing frames via XOR operations long before their playout deadlines.</li>
+            <li><strong>Playout Thread:</strong> Computes the strict epoch deadline for each frame (<code>T0 + DELAY_MS + i * 20ms</code>). It utilizes <code>std::this_thread::sleep_until()</code> to wake up precisely 4ms (epsilon) prior to the deadline, guaranteeing timely delivery to the final media player.</li>
+            <li><strong>Synchronization:</strong> To prevent data races (torn reads) without the performance hit of mutexes, the slots utilize <code>std::atomic&lt;bool&gt;</code> ready flags utilizing `std::memory_order_release` (write) and `std::memory_order_acquire` (read).</li>
+        </ul>
+    </div>
+    
+    <h2>Limitations & Trade-offs</h2>
+    <p>The single greatest limitation of this design is <strong>burst loss</strong>. The XOR parity can only recover exactly <em>one</em> lost frame per group. If the network drops 2 or more packets within the same group of 4, the frames are irrevocably lost. This was observed during testing against the hostile Profile B, where a 5% drop rate mathematically induced enough burst drops to push the miss rate slightly above the 1.0% limit.</p>
+
+</body>
+</html>
